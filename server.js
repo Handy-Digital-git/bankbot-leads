@@ -1,3 +1,4 @@
+import { applySimpleCreditDecline } from "./application-platform/simple-credit-decline.js";
 import { registerLeadAssignmentGuards } from "./application-platform/assignment-policy.js";
 import {assignmentContactLines,buildAssignmentSms} from './application-platform/assignment-message.js';
 import { registerApplicationPlatform } from "./application-platform/leads-receiver.js";
@@ -139,6 +140,45 @@ ${assignmentContactLines(lead)}
 
 
 
+async function sendLeadTemplates(lead, type, company_name, allowMissing = false) {
+  // 🔍 Fetch templates for this company + type
+  const { data: templates, error: templateError } = await supabase
+    .from("message_templates")
+    .select("channel, subject, body")
+    .eq("company_name", company_name)
+    .eq("type", type);
+
+  if (templateError) throw new Error("Unable to load message templates");
+  if (!templates?.length) {
+    if (allowMissing) return false;
+    throw new Error("No templates found");
+  }
+  let sent = false;
+
+  // Loop through templates (sms + email)
+  for (const t of templates) {
+    if (t.channel === "sms" && lead.phone_number) {
+      await twilioClient.messages.create({
+        body: t.body,
+        from: twilioNumber,
+        to: lead.phone_number, // ✅ customer’s phone
+      });
+      sent = true;
+    }
+
+    if (t.channel === "email" && lead.email) {
+      await sgMail.send({
+        to: lead.email, // ✅ customer’s email
+        from: "info@handy-digital.com",
+        subject: t.subject || `Notification from ${company_name}`,
+        text: t.body,
+      });
+      sent = true;
+    }
+  }
+  return sent;
+}
+
 // --- Send template route ---
 app.post("/send-template", async (req, res) => {
   const { lead, type, company_name } = req.body;
@@ -148,37 +188,12 @@ app.post("/send-template", async (req, res) => {
   }
 
   try {
-    // 🔍 Fetch templates for this company + type
-    const { data: templates, error: templateError } = await supabase
-      .from("message_templates")
-      .select("channel, subject, body")
-      .eq("company_name", company_name)
-      .eq("type", type);
-
-    if (templateError || !templates?.length) {
-      throw new Error("No templates found");
+    if (company_name === "Simple Credit Limited" && type === "Declined") {
+      const result = await applySimpleCreditDecline(supabase, lead.id,
+        savedLead => sendLeadTemplates(savedLead, type, company_name, true));
+      return res.json(result);
     }
-
-    // Loop through templates (sms + email)
-    for (const t of templates) {
-      if (t.channel === "sms" && lead.phone_number) {
-        await twilioClient.messages.create({
-          body: t.body,
-          from: twilioNumber,
-          to: lead.phone_number, // ✅ customer’s phone
-        });
-      }
-
-      if (t.channel === "email" && lead.email) {
-        await sgMail.send({
-          to: lead.email, // ✅ customer’s email
-          from: "info@handy-digital.com",
-          subject: t.subject || `Notification from ${company_name}`,
-          text: t.body,
-        });
-      }
-    }
-    
+    await sendLeadTemplates(lead, type, company_name);
 
     // 🔄 Update lead status to the chosen type
     await supabase
@@ -189,7 +204,7 @@ app.post("/send-template", async (req, res) => {
     res.json({ success: true, message: `${type} template sent for ${company_name}` });
   } catch (err) {
     console.error("Error sending template:", err);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err.status || 500).json({ success: false, error: err.message });
   }
 });
 
