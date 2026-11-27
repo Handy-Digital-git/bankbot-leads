@@ -1,4 +1,4 @@
-import { applySimpleCreditDecline } from "./application-platform/simple-credit-decline.js";
+import { applySimpleCreditStatus, smsDestination } from "./application-platform/simple-credit-status.js";
 import { registerLeadAssignmentGuards } from "./application-platform/assignment-policy.js";
 import {assignmentContactLines,buildAssignmentSms} from './application-platform/assignment-message.js';
 import { registerApplicationPlatform } from "./application-platform/leads-receiver.js";
@@ -161,7 +161,7 @@ async function sendLeadTemplates(lead, type, company_name, allowMissing = false)
       await twilioClient.messages.create({
         body: t.body,
         from: twilioNumber,
-        to: lead.phone_number, // ✅ customer’s phone
+        to: company_name === "Simple Credit Limited" ? smsDestination(lead.phone_number) : lead.phone_number, // ✅ customer’s phone
       });
       sent = true;
     }
@@ -188,8 +188,8 @@ app.post("/send-template", async (req, res) => {
   }
 
   try {
-    if (company_name === "Simple Credit Limited" && type === "Declined") {
-      const result = await applySimpleCreditDecline(supabase, lead.id,
+    if (company_name === "Simple Credit Limited") {
+      const result = await applySimpleCreditStatus(supabase, lead.id, type,
         savedLead => sendLeadTemplates(savedLead, type, company_name, true));
       return res.json(result);
     }
